@@ -36,6 +36,8 @@
 #include "IMU.hpp"
 #include "motor_driver.h"
 #include "i2c1.h"
+#include <cstdio>
+#include "uart.h"
 
 
 void StartDefaultTask(void *argument);
@@ -103,14 +105,7 @@ int main(void)
     Error_Handler();
   }
 
-  BaseType_t result3 = xTaskCreate(
-      BLE_telemetry_task,
-      "Bluetooth telemetry",
-      128,
-      NULL,
-      1,
-      NULL
-  );
+  BaseType_t result3 = xTaskCreate(BLE_telemetry_task, "Bluetooth telemetry", 384, NULL, 1, NULL);
 
   if (result3 != pdPASS) {
     Error_Handler();
@@ -193,11 +188,41 @@ void IR_sensor_task(void *argument)
 void BLE_telemetry_task(void *argument)
 {
   /* USER CODE BEGIN 5 */
-  
+  IMU_readings imu;
+  char line[96];
+
+  UART_Init(USART1, 115200);
+
+  TickType_t last_wake = xTaskGetTickCount();
+
   /* Infinite loop */
   while(1)
   {
-    vTaskDelay(10);
+    // Peek so the IMU value stays in the queue for other tasks to read too
+    if (xQueuePeek(IMU_queue, &imu, 0) == pdTRUE)
+    {
+      // One line per sample, comma separated, ends in \n so wireless.py splits lines.
+      // Angles and gyro are sent x10 as whole numbers (1234 = 123.4) to avoid float printf.
+      int len = snprintf(line, sizeof(line),
+                         "IMU,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                         (int)imu.heading * 10 / 16,    // deg x10
+                         (int)imu.roll    * 10 / 16,    // deg x10
+                         (int)imu.pitch   * 10 / 16,    // deg x10
+                         (int)imu.gyro_x  * 10 / 16,    // dps x10
+                         (int)imu.gyro_y  * 10 / 16,
+                         (int)imu.gyro_z  * 10 / 16,
+                         (int)imu.acc_x,                // m/s^2 x100 (raw)
+                         (int)imu.acc_y,
+                         (int)imu.acc_z);
+
+      if (len > 0)
+      {
+        UART_WriteString(USART1, line);
+      }
+    }
+
+    // 10 lines per second is plenty over BLE
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(100));
   }
   /* USER CODE END 5 */
 }
@@ -205,11 +230,42 @@ void BLE_telemetry_task(void *argument)
 void IMU_task(void *argument)
 {
   /* USER CODE BEGIN 5 */
-  
+  IMU_readings readings;
+  uint8_t fail_count = 0;
+
+  // Keep trying until the BNO055 answers
+  while (!IMU_Init())
+  {
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+
+  TickType_t last_wake = xTaskGetTickCount();
+
   /* Infinite loop */
   while(1)
   {
-    vTaskDelay(10);
+    if (IMU_Read(readings))
+    {
+      fail_count = 0;
+      xQueueOverwrite(IMU_queue, &readings);
+    }
+    else
+    {
+      fail_count++;
+      // Too many failed reads in a row, re-init the bus and the chip
+      if (fail_count >= 10)
+      {
+        fail_count = 0;
+        while (!IMU_Init())
+        {
+          vTaskDelay(pdMS_TO_TICKS(500));
+        }
+        last_wake = xTaskGetTickCount();
+      }
+    }
+
+    // BNO055 fusion output updates at 100 Hz, so read every 10 ms
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10));
   }
   /* USER CODE END 5 */
 }
