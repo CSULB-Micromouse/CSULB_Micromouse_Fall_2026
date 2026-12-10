@@ -33,6 +33,7 @@
 #include "usart.h"
 #include "system_clock.h"
 #include "gpio.hpp"
+#include "IMU.hpp"
 #include "motor_driver.h"
 #include "i2c1.h"
 
@@ -48,7 +49,9 @@ struct IR_readings{
     uint16_t front_IR_sensor;
 };
 
+
 QueueHandle_t irQueue;
+QueueHandle_t IMU_queue;
 
 int main(void)
 {
@@ -127,8 +130,13 @@ int main(void)
   }
 
   irQueue = xQueueCreate(1, sizeof(IR_readings));
+  IMU_queue = xQueueCreate(1, sizeof(IMU_readings));
 
   if (irQueue == NULL) {
+    Error_Handler();
+  }
+
+  if (IMU_queue == NULL) {
     Error_Handler();
   }
 
@@ -155,13 +163,11 @@ int main(void)
 void StartDefaultTask(void *argument)
 {
   /* Infinite loop */
-  GPIO LED(GPIOA,GPIO_PIN_5);
-  motor_init();
+
+
   while(1)
   {
-    motor_brake();
-    LED.toggle();
-    vTaskDelay(50);
+
   }
 }
 
